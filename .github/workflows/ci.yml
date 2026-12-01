@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   # ── Tier 1: build + unit tests on all platforms ──────────────────────
@@ -41,7 +42,7 @@ jobs:
         shell: bash
 
       - name: Build
-        run: cmake --build --preset debug
+        run: cmake --build --preset debug --parallel ${{ runner.os == 'macOS' && '3' || runner.os == 'Linux' && '4' || '2' }}
 
       - name: Test
         run: ctest --preset debug --output-on-failure
@@ -66,7 +67,7 @@ jobs:
         run: cmake --preset ${{ matrix.preset }}
 
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 4
 
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
