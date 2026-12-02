@@ -1,0 +1,34 @@
+name: Native CMake cache
+description: Reuse compatible unsigned build outputs across branches and release tags
+inputs:
+  mode:
+    description: Restore before configure, or save before signing and packaging
+    required: true
+  kind:
+    description: Build configuration and target variant
+    required: true
+  paths:
+    description: Newline-separated output directories inside build/
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore or snapshot native outputs
+      id: cache
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NATIVE_CACHE_KIND: ${{ inputs.kind }}
+        NATIVE_CACHE_PATHS: ${{ inputs.paths }}
+        NATIVE_CACHE_MODE: ${{ inputs.mode }}
+        NATIVE_CACHE_SCRIPT: ${{ github.action_path }}/cache.py
+      run: python "$NATIVE_CACHE_SCRIPT" "$NATIVE_CACHE_MODE"
+    - name: Save private native cache
+      if: inputs.mode == 'save' && github.event_name != 'pull_request'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.cache.outputs.name }}
+        path: ${{ steps.cache.outputs.archive }}
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
