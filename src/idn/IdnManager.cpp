@@ -102,8 +102,8 @@ std::string makeDisplayServiceLabel(const IDNSL_SERVER_INFO& serverInfo,
 }
 
 IdnController::HealthEndpoint makeHealthEndpoint(
-    const core::ControllerInfo::NetworkInfo& networkInfo) {
-    return IdnController::HealthEndpoint{networkInfo.ip, networkInfo.port};
+    const core::ControllerInfo::NetworkInfo& networkInfo, unsigned int serviceId) {
+    return IdnController::HealthEndpoint{networkInfo.ip, networkInfo.port, serviceId};
 }
 
 std::string ipv4ToString(const in_addr& addr) {
@@ -410,7 +410,7 @@ std::vector<std::unique_ptr<core::ControllerInfo>> IdnManager::discover() {
                 activeIt->second->updateControllerIndex(index);
             }
             if (networkInfo) {
-                activeIt->second->setHealthEndpoint(makeHealthEndpoint(*networkInfo));
+                activeIt->second->setHealthEndpoint(makeHealthEndpoint(*networkInfo, serviceId));
             }
             if (matchedService) {
                 activeIt->second->noteDiscoverySeen();
@@ -507,7 +507,7 @@ std::shared_ptr<IdnController>
 IdnManager::createController(const IdnControllerInfo& info) {
     IdnController::HealthEndpoint endpoint;
     if (const auto& networkInfo = info.networkInfo()) {
-        endpoint = makeHealthEndpoint(*networkInfo);
+        endpoint = makeHealthEndpoint(*networkInfo, info.serviceId());
     }
     std::lock_guard<std::mutex> lock(bindingsMutex);
     const auto slot = indexByControllerId.find(info.idValue());
@@ -521,7 +521,7 @@ IdnManager::NewControllerDisposition
 IdnManager::prepareNewController(IdnController& controller,
                                  const IdnControllerInfo& info) {
     if (const auto& networkInfo = info.networkInfo()) {
-        controller.setHealthEndpoint(makeHealthEndpoint(*networkInfo));
+        controller.setHealthEndpoint(makeHealthEndpoint(*networkInfo, info.serviceId()));
         controller.noteDiscoverySeen();
     }
     controller.startHealthMonitoring();
@@ -533,7 +533,7 @@ IdnManager::prepareNewController(IdnController& controller,
 void IdnManager::prepareExistingController(IdnController& controller,
                                            const IdnControllerInfo& info) {
     if (const auto& networkInfo = info.networkInfo()) {
-        controller.setHealthEndpoint(makeHealthEndpoint(*networkInfo));
+        controller.setHealthEndpoint(makeHealthEndpoint(*networkInfo, info.serviceId()));
         controller.noteDiscoverySeen();
     }
     controller.startHealthMonitoring();

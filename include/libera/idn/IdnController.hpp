@@ -21,6 +21,7 @@ public:
     struct HealthEndpoint {
         std::string ip;
         std::uint16_t port = 0;
+        unsigned int serviceId = 0;
     };
 
     enum class HealthProbeResult {
@@ -56,6 +57,7 @@ public:
 
     void close();
     bool isConnected() const;
+    bool serviceOffline() const { return serviceMisses.load(std::memory_order_relaxed) >= 2; }
     bool usesSdk(const std::shared_ptr<HeliosDac>& instance) const { return sdk == instance; }
     void updateControllerIndex(unsigned int controllerIndex);
     unsigned int controllerIndex() const { return index.load(std::memory_order_relaxed); }
@@ -115,6 +117,7 @@ private:
     std::atomic<int> consecutivePingFailures{0};
     std::atomic<bool> pingEverSucceededValue{false};
     std::atomic<unsigned> missedDiscoveries{0};
+    std::atomic<unsigned> serviceMisses{0};
 
     std::optional<HealthEndpoint> healthEndpointSnapshot() const;
     void healthLoop();

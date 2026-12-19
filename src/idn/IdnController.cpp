@@ -67,9 +67,10 @@ std::string describeHeliosError(int code) {
     }
 }
 
-struct IdnPingResult {
+struct ProbeReply {
     HealthProbeResult result = HealthProbeResult::Unknown;
     std::chrono::microseconds roundTrip{0};
+    ServicePresence service = ServicePresence::Unknown;
 };
 
 bool isUsableEndpoint(const IdnController::HealthEndpoint& endpoint) {
@@ -139,9 +140,9 @@ timeval timevalFromDuration(std::chrono::steady_clock::duration duration) {
     return tv;
 }
 
-IdnPingResult pingEndpoint(const IdnController::HealthEndpoint& endpoint,
-                           std::uint16_t sequence,
-                           std::chrono::milliseconds timeout) {
+ProbeReply probeEndpoint(const IdnController::HealthEndpoint& endpoint,
+                         std::uint16_t sequence, std::chrono::milliseconds timeout,
+                         bool queryServices) {
     if (!isUsableEndpoint(endpoint)) {
         return {HealthProbeResult::InvalidEndpoint, std::chrono::microseconds{0}};
     }
@@ -168,7 +169,7 @@ IdnPingResult pingEndpoint(const IdnController::HealthEndpoint& endpoint,
     } socketGuard{socketFd};
 
     IDNHDR_PACKET request{};
-    request.command = IDNCMD_PING_REQUEST;
+    request.command = queryServices ? IDNCMD_SERVICEMAP_REQUEST : IDNCMD_PING_REQUEST;
     request.flags = 0;
     request.sequence = htons(sequence);
 
@@ -184,7 +185,8 @@ IdnPingResult pingEndpoint(const IdnController::HealthEndpoint& endpoint,
     }
 
     const auto deadline = started + timeout;
-    std::array<std::uint8_t, 256> responseBuffer{};
+    // Room for 255 services and 255 relay entries at the standard stride.
+    std::array<std::uint8_t, 16384> responseBuffer;
     while (std::chrono::steady_clock::now() < deadline) {
         fd_set readSet;
         FD_ZERO(&readSet);
@@ -215,13 +217,16 @@ IdnPingResult pingEndpoint(const IdnController::HealthEndpoint& endpoint,
             continue;
         }
 
-        const auto* response =
-            reinterpret_cast<const IDNHDR_PACKET*>(responseBuffer.data());
-        if (response->command != IDNCMD_PING_RESPONSE) {
-            continue;
-        }
-        if (ntohs(response->sequence) != sequence) {
-            continue;
+        IDNHDR_PACKET response{};
+        std::memcpy(&response, responseBuffer.data(), sizeof(response));
+        const auto expected = queryServices ? IDNCMD_SERVICEMAP_RESPONSE : IDNCMD_PING_RESPONSE;
+        if (response.command != expected || ntohs(response.sequence) != sequence) continue;
+        if (queryServices) {
+            if (responseAddress.sin_port != remoteAddress.sin_port) continue;
+            ProbeReply reply;
+            reply.service = servicePresence(responseBuffer.data() + sizeof(response),
+                                            receivedBytes - sizeof(response), endpoint.serviceId);
+            return reply;
         }
 
         return {
@@ -289,7 +294,12 @@ void IdnController::setHealthEndpoint(HealthEndpoint endpoint) {
     std::lock_guard<std::mutex> lock(healthEndpointMutex);
     if (!isUsableEndpoint(endpoint)) {
         healthEndpoint.reset();
+        serviceMisses.store(0, std::memory_order_relaxed);
         return;
+    }
+    if (!healthEndpoint || healthEndpoint->ip != endpoint.ip ||
+        healthEndpoint->port != endpoint.port || healthEndpoint->serviceId != endpoint.serviceId) {
+        serviceMisses.store(0, std::memory_order_relaxed);
     }
     healthEndpoint = std::move(endpoint);
 }
@@ -465,7 +475,7 @@ void IdnController::healthLoop() {
         lastPingAttemptTick.store(attemptTick, std::memory_order_relaxed);
         const auto sequence =
             static_cast<std::uint16_t>(nextPingSequence.fetch_add(1, std::memory_order_relaxed));
-        const IdnPingResult pingResult = pingEndpoint(*endpoint, sequence, probeTimeout);
+        const auto pingResult = probeEndpoint(*endpoint, sequence, probeTimeout, false);
         lastPingResultValue.store(static_cast<int>(pingResult.result), std::memory_order_relaxed);
 
         if (pingResult.result == HealthProbeResult::Ok) {
@@ -495,6 +505,21 @@ void IdnController::healthLoop() {
             }
         }
 
+        // A hub can answer pings with one physical DAC missing. Check the
+        // assigned service independently, without rescanning the SDK or
+        // touching the streaming thread or its channel.
+        if (endpoint->serviceId && healthRunning.load(std::memory_order_acquire)) {
+            const auto mapSequence = static_cast<std::uint16_t>(
+                nextPingSequence.fetch_add(1, std::memory_order_relaxed));
+            const auto reply = probeEndpoint(*endpoint, mapSequence, probeTimeout, true);
+            std::lock_guard<std::mutex> lock(healthEndpointMutex);
+            if (healthEndpoint && healthEndpoint->ip == endpoint->ip &&
+                healthEndpoint->port == endpoint->port &&
+                healthEndpoint->serviceId == endpoint->serviceId) {
+                const auto misses = serviceMisses.load(std::memory_order_relaxed);
+                serviceMisses.store(updateServiceMisses(misses, reply.service), std::memory_order_relaxed);
+            }
+        }
         sleepInterruptibly(probeInterval);
     }
 }
