@@ -16,6 +16,7 @@ set(LIBERA_UNIT_TESTS
   ${CMAKE_CURRENT_SOURCE_DIR}/test_lasercubenet_buffer_target.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_lasercubenet_point_rate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_etherdream_status.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_etherdream_connect_log.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_etherdream_buffer_target.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_etherdream_buffer_projection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_core_encoding.cpp

@@ -123,9 +123,8 @@ EtherDreamManager::prepareNewController(EtherDreamController& controller,
                                         const EtherDreamControllerInfo& info) {
     // Connect/start only once for a new instance. Existing instances keep
     // their own reconnect loop in the controller thread.
-    if (auto result = controller.connect(info); !result) {
-        logError("[EtherDreamManager] initial connect failed", result.error().message());
-    }
+    // The controller logs the first failure and summarises subsequent retries.
+    (void)controller.connect(info);
     controller.startThread();
     return NewControllerDisposition::KeepController;
 }

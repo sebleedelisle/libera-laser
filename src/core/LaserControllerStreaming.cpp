@@ -719,13 +719,14 @@ void LaserControllerStreaming::recordIntermittentError(std::string_view errorTyp
     recordRecentEvent(ControllerEventSeverity::Warning, errorType);
 }
 
-void LaserControllerStreaming::recordConnectionError(std::string_view errorType) {
-    recordRecentEvent(ControllerEventSeverity::Error, errorType);
+void LaserControllerStreaming::recordConnectionError(std::string_view errorType, EventLog logging) {
+    recordRecentEvent(ControllerEventSeverity::Error, errorType, logging);
     setConnectionState(false);
 }
 
 void LaserControllerStreaming::recordRecentEvent(ControllerEventSeverity severity,
-                                                 std::string_view errorType) {
+                                                 std::string_view errorType,
+                                                 EventLog logging) {
     if (errorType.empty() || severity == ControllerEventSeverity::None) {
         return;
     }
@@ -762,7 +763,7 @@ void LaserControllerStreaming::recordRecentEvent(ControllerEventSeverity severit
         lastWarningTick.store(nowTick, std::memory_order_relaxed);
     }
 
-    if (!shouldLog) {
+    if (!shouldLog || logging == EventLog::ControllerManaged) {
         return;
     }
 

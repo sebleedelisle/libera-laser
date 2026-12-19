@@ -227,6 +227,7 @@ private:
     void applyUnderrunRecoveryBlankToCurrentPacket();
 
     bool ensureConnected();
+    void recordConnectFailure(const std::error_code& error, std::chrono::steady_clock::time_point now);
     bool performHandshake();
     bool shouldProbeFirmwareVersion() const;
     expected<std::string> readFirmwareVersionString();
@@ -316,6 +317,8 @@ private:
     bool rebootRequiredLatched = false;
 
     std::optional<std::error_code> lastError;
+    std::uint64_t consecutiveConnectFailures = 0;
+    std::chrono::steady_clock::time_point lastConnectFailureLog{};
 
     size_t pendingRateChangeCount = 0;
 

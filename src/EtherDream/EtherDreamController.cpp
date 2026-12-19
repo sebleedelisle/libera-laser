@@ -160,12 +160,31 @@ EtherDreamController::~EtherDreamController() {
 }
 
 expected<void> EtherDreamController::connect(const EtherDreamControllerInfo& info) {
+    if (!controllerInfo || controllerInfo->ip() != info.ip() || controllerInfo->port() != info.port()) {
+        consecutiveConnectFailures = 0;
+    }
     controllerInfo = info;
     {
         std::scoped_lock<std::mutex> lock(firmwareMutex);
         firmwareVersionString = info.firmwareVersion();
     }
     return connect();
+}
+
+void EtherDreamController::recordConnectFailure(const std::error_code& error,
+                                                std::chrono::steady_clock::time_point now) {
+    lastError = error;
+    recordConnectionError(error_types::network::connectFailed, EventLog::ControllerManaged);
+
+    // Offline devices can alternate between timeouts and host-down errors.
+    // Report the latest reason and cumulative count per outage, per device.
+    ++consecutiveConnectFailures;
+    if (consecutiveConnectFailures == 1 || now - lastConnectFailureLog >= 30s) {
+        lastConnectFailureLog = now;
+        logError("[EtherDreamController] connect failed", error.message(),
+                 "target", controllerInfo->ip(), controllerInfo->port(),
+                 "consecutive_failures", consecutiveConnectFailures);
+    }
 }
 
 expected<void> EtherDreamController::connect() {
@@ -178,9 +197,7 @@ expected<void> EtherDreamController::connect() {
     std::error_code ec;
     auto ip = libera::net::asio::ip::make_address(controllerInfo->ip(), ec);
     if (ec) {
-        logError("Invalid IP", ec.message());
-        lastError = ec;
-        recordConnectionError(error_types::network::connectFailed);
+        recordConnectFailure(ec, std::chrono::steady_clock::now());
         return unexpected(ec);
     }
 
@@ -191,13 +208,10 @@ expected<void> EtherDreamController::connect() {
     tcpClient.setConnectTimeout(1s);
 
     if (auto connectError = tcpClient.connect(endpoint); connectError) {
-        logError("[EtherDreamController] connect failed", connectError.message(),
-                 "target", controllerInfo->ip(), controllerInfo->port(),
-                 "timeout_ms", tcpClient.getConnectTimeout().count());
-        lastError = connectError;
-        recordConnectionError(error_types::network::connectFailed);
+        recordConnectFailure(connectError, std::chrono::steady_clock::now());
         return unexpected(connectError);
     }
+    consecutiveConnectFailures = 0;
     // Ask the socket to send small packets right away and keep the connection alive.
     tcpClient.setLowLatency();
 
