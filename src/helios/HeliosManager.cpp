@@ -2,6 +2,7 @@
 
 #include "libera/log/Log.hpp"
 #include "libera/usb/LibusbSafe.hpp"
+#include "HeliosUsbPortPath.hpp"
 
 #include <algorithm>
 #include <array>
@@ -253,30 +254,6 @@ std::string makeHeliosControllerId(const std::string& label,
     }
     usedIds.insert(candidate);
     return candidate;
-}
-
-std::string makeHeliosUsbPortPath(libusb_device* device) {
-    if (!device) {
-        return "unknown";
-    }
-
-    std::array<std::uint8_t, 8> ports{};
-    const int depth = libusb_get_port_numbers(device, ports.data(), static_cast<int>(ports.size()));
-    if (depth > 0) {
-        std::string path;
-        for (int i = 0; i < depth; ++i) {
-            if (!path.empty()) {
-                path += "-";
-            }
-            path += std::to_string(static_cast<unsigned>(ports[i]));
-        }
-        if (!path.empty()) {
-            return path;
-        }
-    }
-
-    return "bus" + std::to_string(static_cast<unsigned>(libusb_get_bus_number(device))) +
-           "-dev" + std::to_string(static_cast<unsigned>(libusb_get_device_address(device)));
 }
 
 std::string makeBusyHeliosControllerId(const std::string& portPath) {
@@ -605,7 +582,7 @@ std::vector<HeliosControllerInfo> HeliosManager::collectDiscoveredControllers(
 
         DirectHeliosUsbProbe probe;
         probe.device = device;
-        probe.portPath = makeHeliosUsbPortPath(device);
+        probe.portPath = detail::heliosUsbPortPath(device);
         seenPortPaths.insert(probe.portPath);
         const bool ownedByThisProcess =
             activeSnapshot.connectedPortPaths.find(probe.portPath) != activeSnapshot.connectedPortPaths.end();
