@@ -5,6 +5,7 @@
 #include "libera/idn/IdnController.hpp"
 
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace libera::idn {
@@ -25,6 +26,11 @@ private:
     std::size_t refreshControllerCount(bool preserveExisting);
 
     std::shared_ptr<HeliosDac> sdk;
+    // Publish the SDK and its indices together. A cached discovery result
+    // may refer to a different slot by the time the user selects it.
+    std::mutex bindingsMutex;
+    std::shared_ptr<HeliosDac> publishedSdk;
+    std::unordered_map<std::string, unsigned int> indexByControllerId;
     bool opened = false;
     std::size_t controllerCount = 0;
     std::size_t emptySdkDiagnosticCountdown = 0;

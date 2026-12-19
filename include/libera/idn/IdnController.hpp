@@ -56,6 +56,7 @@ public:
 
     void close();
     bool isConnected() const;
+    bool usesSdk(const std::shared_ptr<HeliosDac>& instance) const { return sdk == instance; }
     void updateControllerIndex(unsigned int controllerIndex);
     unsigned int controllerIndex() const { return index.load(std::memory_order_relaxed); }
     void setHealthEndpoint(HealthEndpoint endpoint);

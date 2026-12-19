@@ -1,4 +1,5 @@
 #include "libera/idn/IdnManager.hpp"
+#include "IdnSdkDiscovery.hpp"
 #include "libera/idn/IdnReachability.hpp"
 
 #include "libera/log/Log.hpp"
@@ -270,7 +271,7 @@ std::vector<std::unique_ptr<core::ControllerInfo>> IdnManager::discover() {
     const bool hasActive = !activeSnapshot.empty();
     // Reachability is separate from SDK slot lifetime. Even an offline
     // controller may still have a worker using its slot: never replace it here.
-    const auto count = refreshControllerCount(hasActive);
+    auto count = refreshControllerCount(hasActive);
     if (!sdk || count == 0) {
         if (emptySdkDiagnosticCountdown == 0) {
             const auto rawDiscoverySnapshot = discoverIdnServices();
@@ -289,6 +290,19 @@ std::vector<std::unique_ptr<core::ControllerInfo>> IdnManager::discover() {
 
     emptySdkDiagnosticCountdown = 0;
     const auto discoverySnapshot = discoverIdnServices();
+    SdkServiceNames advertised;
+    for (const auto& [label, services] : discoverySnapshot.servicesByLabel) {
+        for (const auto& service : services) {
+            // The SDK falls back to the IP if both names are empty.
+            advertised.insert(label == " - " ? "IDN: " + service.networkInfo.ip : label);
+        }
+    }
+    if (refreshMissingServices(sdk, count, advertised)) {
+        controllerCount = count;
+        missedDiscoveriesByIndex.clear();
+        stableUnitIdByIndex.clear();
+        stableControllerIdByIndex.clear();
+    }
     std::unordered_set<std::string> usedControllerIds;
     std::unordered_set<unsigned int> seenIndices;
     std::size_t closedSlotCount = 0;
@@ -391,7 +405,8 @@ std::vector<std::unique_ptr<core::ControllerInfo>> IdnManager::discover() {
 
         const auto activeIt = activeSnapshot.find(controllerId);
         if (activeIt != activeSnapshot.end() && activeIt->second) {
-            if (activeIt->second->controllerIndex() != index) {
+            // A fresh SDK sorts its slots independently of live connections.
+            if (activeIt->second->usesSdk(sdk) && activeIt->second->controllerIndex() != index) {
                 activeIt->second->updateControllerIndex(index);
             }
             if (networkInfo) {
@@ -429,6 +444,23 @@ std::vector<std::unique_ptr<core::ControllerInfo>> IdnManager::discover() {
             std::move(networkInfo),
             std::move(hostName),
             std::move(serviceName)));
+    }
+
+    // A new SDK list may omit a previously live unit altogether.
+    for (const auto& [id, controller] : activeSnapshot) {
+        if (controller && usedControllerIds.count(id) == 0) {
+            controller->noteDiscoveryMissed();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(bindingsMutex);
+        publishedSdk = sdk;
+        indexByControllerId.clear();
+        for (const auto& [index, id] : stableControllerIdByIndex) {
+            if (seenIndices.count(index)) {
+                indexByControllerId.emplace(id, index);
+            }
+        }
     }
 
     if (results.empty()) {
@@ -477,7 +509,12 @@ IdnManager::createController(const IdnControllerInfo& info) {
     if (const auto& networkInfo = info.networkInfo()) {
         endpoint = makeHealthEndpoint(*networkInfo);
     }
-    return std::make_shared<IdnController>(sdk, info.index(), std::move(endpoint));
+    std::lock_guard<std::mutex> lock(bindingsMutex);
+    const auto slot = indexByControllerId.find(info.idValue());
+    if (!publishedSdk || slot == indexByControllerId.end()) {
+        return nullptr;
+    }
+    return std::make_shared<IdnController>(publishedSdk, slot->second, std::move(endpoint));
 }
 
 IdnManager::NewControllerDisposition
@@ -511,6 +548,11 @@ void IdnManager::closeController(const std::string& key,
 }
 
 void IdnManager::afterCloseControllers() {
+    {
+        std::lock_guard<std::mutex> lock(bindingsMutex);
+        indexByControllerId.clear();
+        publishedSdk.reset();
+    }
     if (sdk) {
         sdk->CloseDevices();
     }
