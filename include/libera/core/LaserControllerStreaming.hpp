@@ -341,8 +341,10 @@ protected:
     /// Increment a transient/intermittent error type counter.
     void recordIntermittentError(std::string_view errorType);
 
-    /// Increment a connection failure error type counter and mark disconnected.
-    void recordConnectionError(std::string_view errorType);
+    // A controller that logs its own detailed failure can skip the generic
+    // message while still updating the same error counters and status.
+    enum class EventLog { Automatic, ControllerManaged };
+    void recordConnectionError(std::string_view errorType, EventLog logging = EventLog::Automatic);
 
     std::string controllerName_;
     std::string controllerId_;
@@ -388,7 +390,8 @@ private:
     mutable std::uint64_t cachedLatencyMutationCount{std::numeric_limits<std::uint64_t>::max()};
     mutable LatencyStats cachedLatencyStats{};
 
-    void recordRecentEvent(ControllerEventSeverity severity, std::string_view errorType);
+    void recordRecentEvent(ControllerEventSeverity severity, std::string_view errorType,
+                           EventLog logging = EventLog::Automatic);
     ControllerEventSeverity recentEventSeverityNow(std::chrono::steady_clock::time_point now) const noexcept;
 
     std::atomic<int> estimatedBufferCapacity{0};
