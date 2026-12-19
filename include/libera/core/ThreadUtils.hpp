@@ -3,10 +3,47 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string_view>
 #include "libera/log/Log.hpp"
 
 namespace libera::core {
+
+// Streaming and health workers can stop in batches. Wake their owners on
+// completion so each join doesn't add another polling interval to the batch.
+class WorkerCompletion {
+public:
+    void reset() {
+        std::lock_guard<std::mutex> lock(mutex);
+        finished = false;
+    }
+
+    void signal() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            finished = true;
+        }
+        ready.notify_all();
+    }
+
+    void join(std::thread& worker, std::chrono::milliseconds timeout, std::string_view label) {
+        if (!worker.joinable()) return;
+        std::unique_lock<std::mutex> lock(mutex);
+        const bool done = ready.wait_for(lock, timeout, [this] { return finished; });
+        lock.unlock();
+        if (!done) {
+            logInfo("[shutdown] thread did not exit within timeout ", label,
+                    " - waiting to avoid detached owner access");
+        }
+        worker.join();
+    }
+
+private:
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool finished = false;
+};
 
 /// Join a thread, logging if it takes longer than the requested timeout.
 ///

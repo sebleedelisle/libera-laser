@@ -14,6 +14,7 @@ set(LIBERA_UNIT_TESTS
   ${CMAKE_CURRENT_SOURCE_DIR}/test_helios_timing.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_helios_usb_port_path.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_idn_reachability.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_controller_shutdown.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_lasercubenet_buffer_target.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_lasercubenet_point_rate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_etherdream_status.cpp
@@ -124,3 +125,5 @@ if (LIBERA_BUILD_HARDWARE_TESTS)
     set_tests_properties(${test_name} PROPERTIES LABELS "hardware")
   endforeach()
 endif()
+
+set_tests_properties(test_controller_shutdown PROPERTIES TIMEOUT 10)

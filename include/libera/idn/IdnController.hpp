@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -107,7 +108,8 @@ private:
     mutable std::mutex healthEndpointMutex;
     std::thread healthWorker;
     std::atomic<bool> healthRunning{false};
-    std::atomic<bool> healthWorkerFinished{true};
+    core::WorkerCompletion healthWorkerFinished;
+    std::condition_variable healthWake;
     std::atomic<unsigned int> nextPingSequence{1};
     std::atomic<SteadyRep> lastDiscoverySeenTick{0};
     std::atomic<SteadyRep> lastPingAttemptTick{0};

@@ -344,7 +344,7 @@ void LaserControllerStreaming::recordPointRequestMetrics(const PointFillRequest&
 
 void LaserControllerStreaming::startThread() {
     if (running) return; // Already running.
-    workerFinished.store(false, std::memory_order_relaxed);
+    workerFinished.reset();
     running = true;
     worker = std::thread([this] {
         try {
@@ -359,15 +359,15 @@ void LaserControllerStreaming::startThread() {
             running.store(false);
             recordConnectionError(error_types::network::connectionLost);
         }
-        workerFinished.store(true, std::memory_order_release);
+        workerFinished.signal();
     });
 }
 
 void LaserControllerStreaming::stopThread() {
     logInfoVerbose("[LaserControllerStreaming] stopThread()");
     running = false;
-    timedJoin(worker, workerFinished, std::chrono::milliseconds(5000),
-              "LaserControllerStreaming::worker");
+    workerFinished.join(worker, std::chrono::milliseconds(5000),
+                        "LaserControllerStreaming::worker");
 }
 
 double LaserControllerStreaming::pointsToMillis(std::size_t pointCount) const {

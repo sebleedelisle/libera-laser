@@ -353,7 +353,7 @@ protected:
 
     std::thread worker;
     std::atomic<bool> running{false};
-    std::atomic<bool> workerFinished{false};
+    WorkerCompletion workerFinished;
     
     std::atomic<std::uint32_t> pointRate{30000};
     std::atomic<bool> verbose{false};

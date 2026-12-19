@@ -142,7 +142,7 @@ timeval timevalFromDuration(std::chrono::steady_clock::duration duration) {
 
 ProbeReply probeEndpoint(const IdnController::HealthEndpoint& endpoint,
                          std::uint16_t sequence, std::chrono::milliseconds timeout,
-                         bool queryServices) {
+                         bool queryServices, const std::atomic<bool>& running) {
     if (!isUsableEndpoint(endpoint)) {
         return {HealthProbeResult::InvalidEndpoint, std::chrono::microseconds{0}};
     }
@@ -187,18 +187,21 @@ ProbeReply probeEndpoint(const IdnController::HealthEndpoint& endpoint,
     const auto deadline = started + timeout;
     // Room for 255 services and 255 relay entries at the standard stride.
     std::array<std::uint8_t, 16384> responseBuffer;
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (running.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(socketFd, &readSet);
 
-        timeval tv = timevalFromDuration(deadline - std::chrono::steady_clock::now());
+        // Keep the full reply deadline but allow cancellation during a lost
+        // packet without closing a socket from a different thread.
+        const auto slice = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+        timeval tv = timevalFromDuration(std::min(deadline, slice) - std::chrono::steady_clock::now());
         const int ready = select(socketFd + 1, &readSet, nullptr, nullptr, &tv);
         if (ready < 0) {
             return {HealthProbeResult::ReceiveFailed, std::chrono::microseconds{0}};
         }
         if (ready == 0) {
-            break;
+            continue;
         }
 
         sockaddr_in responseAddress{};
@@ -329,7 +332,7 @@ void IdnController::startHealthMonitoring() {
         return;
     }
 
-    healthWorkerFinished.store(false, std::memory_order_release);
+    healthWorkerFinished.reset();
     healthWorker = std::thread([this] {
         try {
             healthLoop();
@@ -340,16 +343,18 @@ void IdnController::startHealthMonitoring() {
             logError("[IdnController] uncaught unknown exception in health worker");
             recordIntermittentError(error_types::idn::pingFailed);
         }
-        healthWorkerFinished.store(true, std::memory_order_release);
+        healthWorkerFinished.signal();
     });
 }
 
 void IdnController::stopHealthMonitoring() {
-    healthRunning.store(false, std::memory_order_release);
-    core::timedJoin(healthWorker,
-                    healthWorkerFinished,
-                    std::chrono::milliseconds(1000),
-                    "IdnController::healthWorker");
+    {
+        std::lock_guard<std::mutex> lock(healthEndpointMutex);
+        healthRunning.store(false, std::memory_order_release);
+    }
+    healthWake.notify_all();
+    healthWorkerFinished.join(healthWorker, std::chrono::milliseconds(1000),
+                              "IdnController::healthWorker");
 }
 
 IdnController::HealthSnapshot IdnController::healthSnapshot() const {
@@ -448,17 +453,12 @@ void IdnController::healthLoop() {
     constexpr auto probeTimeout = 250ms;
     constexpr auto discoveryStaleAfter = 75s;
     constexpr int failureWarningThreshold = 3;
-    constexpr auto stopPollInterval = 50ms;
 
-    const auto sleepInterruptibly =
-        [this, stopPollInterval](std::chrono::milliseconds duration) {
-        std::chrono::milliseconds slept{0};
-        while (healthRunning.load(std::memory_order_acquire) && slept < duration) {
-            const auto remaining = duration - slept;
-            const auto nap = std::min(stopPollInterval, remaining);
-            std::this_thread::sleep_for(nap);
-            slept += nap;
-        }
+    const auto sleepInterruptibly = [this](std::chrono::milliseconds duration) {
+        std::unique_lock<std::mutex> lock(healthEndpointMutex);
+        healthWake.wait_for(lock, duration, [this] {
+            return !healthRunning.load(std::memory_order_acquire);
+        });
     };
 
     while (healthRunning.load(std::memory_order_acquire)) {
@@ -475,7 +475,8 @@ void IdnController::healthLoop() {
         lastPingAttemptTick.store(attemptTick, std::memory_order_relaxed);
         const auto sequence =
             static_cast<std::uint16_t>(nextPingSequence.fetch_add(1, std::memory_order_relaxed));
-        const auto pingResult = probeEndpoint(*endpoint, sequence, probeTimeout, false);
+        const auto pingResult = probeEndpoint(*endpoint, sequence, probeTimeout, false, healthRunning);
+        if (!healthRunning.load(std::memory_order_acquire)) break;
         lastPingResultValue.store(static_cast<int>(pingResult.result), std::memory_order_relaxed);
 
         if (pingResult.result == HealthProbeResult::Ok) {
@@ -511,7 +512,7 @@ void IdnController::healthLoop() {
         if (endpoint->serviceId && healthRunning.load(std::memory_order_acquire)) {
             const auto mapSequence = static_cast<std::uint16_t>(
                 nextPingSequence.fetch_add(1, std::memory_order_relaxed));
-            const auto reply = probeEndpoint(*endpoint, mapSequence, probeTimeout, true);
+            const auto reply = probeEndpoint(*endpoint, mapSequence, probeTimeout, true, healthRunning);
             std::lock_guard<std::mutex> lock(healthEndpointMutex);
             if (healthEndpoint && healthEndpoint->ip == endpoint->ip &&
                 healthEndpoint->port == endpoint->port &&
