@@ -4,6 +4,7 @@
 #include "libera/helios/HeliosTransportSupport.hpp"
 #include "libera/log/Log.hpp"
 #include "libera/usb/LibusbSafe.hpp"
+#include "HeliosUsbPortPath.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,30 +62,6 @@ std::string describeHeliosError(int code) {
     default:
         return "unknown";
     }
-}
-
-std::string makeHeliosUsbPortPath(libusb_device* device) {
-    if (!device) {
-        return "unknown";
-    }
-
-    std::array<std::uint8_t, 8> ports{};
-    const int depth = libusb_get_port_numbers(device, ports.data(), static_cast<int>(ports.size()));
-    if (depth > 0) {
-        std::string path;
-        for (int i = 0; i < depth; ++i) {
-            if (!path.empty()) {
-                path += "-";
-            }
-            path += std::to_string(static_cast<unsigned>(ports[i]));
-        }
-        if (!path.empty()) {
-            return path;
-        }
-    }
-
-    return "bus" + std::to_string(static_cast<unsigned>(libusb_get_bus_number(device))) +
-           "-dev" + std::to_string(static_cast<unsigned>(libusb_get_device_address(device)));
 }
 
 bool announceHeliosSdkVersion(libusb_device_handle* handle) {
@@ -180,7 +157,7 @@ HeliosUsbOpenResult openHeliosUsbConnectionLocked(libusb_context* usbContext,
         if (descriptor.idVendor != HELIOS_VID || descriptor.idProduct != HELIOS_PID) {
             continue;
         }
-        if (makeHeliosUsbPortPath(device) != controllerPortPath) {
+        if (detail::heliosUsbPortPath(device) != controllerPortPath) {
             continue;
         }
 
