@@ -9,8 +9,15 @@ namespace libera::lasercubenet {
 
 struct LaserCubeNetConfig {
     static constexpr std::uint16_t ALIVE_PORT = 45456;
+#ifdef LIBERA_QA_LOOPBACK
+    // The test worker binds ephemeral loopback ports before starting a driver.
+    // Never share the normal ports with running applications or other tests.
+    inline static std::uint16_t COMMAND_PORT = 0;
+    inline static std::uint16_t DATA_PORT = 0;
+#else
     static constexpr std::uint16_t COMMAND_PORT = 45457;
     static constexpr std::uint16_t DATA_PORT = 45458;
+#endif
 
     static constexpr std::uint8_t CMD_GET_FULL_INFO = 0x77;
     static constexpr std::uint8_t CMD_ENABLE_BUFFER_RESPONSE = 0x78;

@@ -25,6 +25,9 @@
 #include "libusb.h"
 
 namespace libera::helios {
+#ifdef LIBERA_QA_LOOPBACK
+extern thread_local std::size_t qaRequestedFrameSize;
+#endif
 namespace {
 
 std::string describeHeliosError(int code) {
@@ -867,6 +870,10 @@ void HeliosController::run() {
             continue;
         }
 
+#ifdef LIBERA_QA_LOOPBACK
+        // Record the requested size before the USB firmware length workaround.
+        qaRequestedFrameSize = nativeFrame.points.size();
+#endif
         detail::encodeFramePoints(nativeFrame.points, frameBuffer);
 
         const auto sendStart = std::chrono::steady_clock::now();
