@@ -184,6 +184,7 @@ void LaserCubeNetController::run() {
         syncPointRate();
 
         // Send at most one packet per loop; pacing is handled by buffer estimation.
+        const auto cycleStart = std::chrono::steady_clock::now();
         (void)sendPoints();
         checkAcks();
 
@@ -207,7 +208,9 @@ void LaserCubeNetController::run() {
                                "buf", bufferFullness,
                                "target", targetFull);
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(msToWait));
+            // Include send and ACK time in the pacing interval. At 60 kPPS
+            // a maximum-size packet only buys 2.33 ms of playback.
+            std::this_thread::sleep_until(cycleStart + std::chrono::milliseconds(msToWait));
         }
     }
 }
@@ -397,14 +400,20 @@ void LaserCubeNetController::checkAcks() {
 
     constexpr std::size_t maxAckPollsPerCall = 64;
     std::size_t polls = 0;
-    const auto now = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
 
-    while (polls < maxAckPollsPerCall) {
+    // Stop once the most recent packet is acknowledged. Otherwise every
+    // successful exchange ends with a redundant receive timeout, even if
+    // the only outstanding packet was lost many cycles ago.
+    const auto latest = static_cast<std::uint8_t>(messageNumber - 1);
+    while (polls < maxAckPollsPerCall &&
+           messageTimes[latest] != std::chrono::steady_clock::time_point{}) {
         std::array<std::uint8_t, 4> buffer{};
         libera::net::asio::ip::udp::endpoint sender;
         std::size_t received = 0;
         auto ec = dataSocket->recv_from(buffer.data(), buffer.size(), sender,
                                         received, std::chrono::milliseconds(1), false);
+        now = std::chrono::steady_clock::now();
 
         if (ec == libera::net::asio::error::timed_out ||
             ec == libera::net::asio::error::operation_aborted) {
