@@ -56,7 +56,8 @@ private:
     bool syncScannerSyncIfNeeded();
     bool sendFrameRecord();
     bool sendRawPointsRecord();
-    bool sendPointsChunked(const std::vector<core::LaserPoint>& points);
+    bool sendPointsChunked(const std::vector<core::LaserPoint>& points,
+                           std::vector<std::uint8_t> wire = {});
     void markDisconnected();
     std::int64_t currentScannerSyncOffsetNs() const;
 

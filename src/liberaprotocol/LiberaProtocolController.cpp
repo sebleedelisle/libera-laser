@@ -1,4 +1,5 @@
 #include "libera/liberaprotocol/LiberaProtocolController.hpp"
+#include "SendTiming.hpp"
 
 #include "libera/core/ControllerErrorTypes.hpp"
 #include "libera/log/Log.hpp"
@@ -39,16 +40,6 @@ std::int16_t encodeSignedCoord(float value) {
 std::uint16_t encodeChannel(float value) {
     const float clamped = std::clamp(value, 0.0f, 1.0f);
     return static_cast<std::uint16_t>(std::llround(clamped * 65535.0f));
-}
-
-std::chrono::steady_clock::duration pointPlaybackDuration(std::size_t pointCount,
-                                                          std::uint32_t pointRate) {
-    if (pointCount == 0 || pointRate == 0) {
-        return std::chrono::steady_clock::duration::zero();
-    }
-    return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-        std::chrono::duration<double>(
-            static_cast<double>(pointCount) / static_cast<double>(pointRate)));
 }
 
 std::uint32_t boundedOrDefault(std::uint32_t value, std::uint32_t fallback) {
@@ -430,6 +421,7 @@ bool LiberaProtocolController::syncScannerSyncIfNeeded() {
 
 void LiberaProtocolController::run() {
     resetStartupBlank();
+    nextSendAt = {};
 
     while (running.load()) {
         if (!networkConnected.load(std::memory_order_relaxed) ||
@@ -449,10 +441,8 @@ void LiberaProtocolController::run() {
 
         const auto now = std::chrono::steady_clock::now();
         if (nextSendAt != std::chrono::steady_clock::time_point{} && now < nextSendAt) {
-            const auto sleepFor = std::min(
-                5ms,
-                std::chrono::duration_cast<std::chrono::milliseconds>(nextSendAt - now));
-            std::this_thread::sleep_for(std::max(1ms, sleepFor));
+            // Keep servicing heartbeats while preserving fractional milliseconds.
+            std::this_thread::sleep_until(std::min(nextSendAt, now + 5ms));
             continue;
         }
 
@@ -460,6 +450,8 @@ void LiberaProtocolController::run() {
             ? sendFrameRecord()
             : sendRawPointsRecord();
         if (!sent) {
+            // An idle source owes no points when it starts producing data again.
+            nextSendAt = {};
             std::this_thread::sleep_for(2ms);
         }
     }
@@ -516,15 +508,13 @@ bool LiberaProtocolController::sendFrameRecord() {
                 frame.time - session.sessionStartedAt).count());
     }
 
-    if (!writeMessage(sender.makeFrameMarker(marker), 250ms)) {
-        return false;
-    }
-    if (!sendPointsChunked(frame.points)) {
+    const auto started = std::chrono::steady_clock::now();
+    if (!sendPointsChunked(frame.points, sender.makeFrameMarker(marker))) {
         return false;
     }
 
-    const auto playback = pointPlaybackDuration(frame.points.size(), activePointRate);
-    nextSendAt = std::chrono::steady_clock::now() + playback;
+    nextSendAt = detail::nextSendDeadline(
+        nextSendAt, started, std::chrono::steady_clock::now(), frame.points.size(), activePointRate);
     currentPointIndex += frame.points.size();
     updateEstimatedBufferSnapshotNow(static_cast<int>(std::min<std::size_t>(
         frame.points.size(),
@@ -557,11 +547,12 @@ bool LiberaProtocolController::sendRawPointsRecord() {
     }
 
     const auto activePointRate = getPointRate();
+    const auto started = std::chrono::steady_clock::now();
     if (!sendPointsChunked(pointsToSend)) {
         return false;
     }
-    const auto playback = pointPlaybackDuration(pointsToSend.size(), activePointRate);
-    nextSendAt = std::chrono::steady_clock::now() + playback;
+    nextSendAt = detail::nextSendDeadline(
+        nextSendAt, started, std::chrono::steady_clock::now(), pointsToSend.size(), activePointRate);
     currentPointIndex += pointsToSend.size();
     updateEstimatedBufferSnapshotNow(static_cast<int>(std::min<std::size_t>(
         pointsToSend.size(),
@@ -570,7 +561,8 @@ bool LiberaProtocolController::sendRawPointsRecord() {
     return true;
 }
 
-bool LiberaProtocolController::sendPointsChunked(const std::vector<core::LaserPoint>& points) {
+bool LiberaProtocolController::sendPointsChunked(const std::vector<core::LaserPoint>& points,
+                                                 std::vector<std::uint8_t> wire) {
     if (points.empty()) {
         return true;
     }
@@ -580,16 +572,27 @@ bool LiberaProtocolController::sendPointsChunked(const std::vector<core::LaserPo
         1,
         session.maxRecordPayloadSize / std::max<std::size_t>(sampleSize, 1));
 
+    // TCP preserves the byte stream. Keep the negotiated record boundaries
+    // but avoid a blocking round trip to the I/O thread for every small record.
+    // Bound coalescing for long frames and send oversized records directly.
+    constexpr std::size_t maxWriteBytes = 128 * 1024;
     std::size_t offset = 0;
     while (offset < points.size()) {
         const auto count = std::min<std::size_t>(pointsPerRecord, points.size() - offset);
         const auto samples = encodePoints(points, offset, count, session.userChannelCount);
-        if (!writeMessage(sender.makePoints(samples), 250ms)) {
-            return false;
+        const auto record = sender.makePoints(samples);
+        if (!wire.empty() && wire.size() + record.size() > maxWriteBytes) {
+            if (!writeMessage(wire, 250ms)) return false;
+            wire.clear();
+        }
+        if (record.size() >= maxWriteBytes) {
+            if (!writeMessage(record, 250ms)) return false;
+        } else {
+            wire.insert(wire.end(), record.begin(), record.end());
         }
         offset += count;
     }
-    return true;
+    return wire.empty() || writeMessage(wire, 250ms);
 }
 
 std::vector<protocol::PointSample> LiberaProtocolController::encodePoints(
